@@ -7,7 +7,7 @@ import net from "node:net";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { component, wire, message, hello, info } from "./support/component.mjs";
-import { repo, sleep, registrations, until } from "./support/sdk.mjs";
+import { repo, registrations, until } from "./support/sdk.mjs";
 import { CAPABILITY } from "../lib/contract.ts";
 async function fixtures(fn, options = {}) {
   const a = await component("sender"),
@@ -206,7 +206,7 @@ test(
 );
 
 test(
-  "component/IPC: queued mail and inbox survive heartbeat getter failure (real 31s)",
+  "component/IPC: transient heartbeat retry recovers; persistent failure retains inbox (real timers)",
   { timeout: 40000 },
   async () =>
     fixtures(
@@ -214,10 +214,29 @@ test(
         await b.busy();
         const m = message("retain");
         assert.equal((await wire(a, b, m)).status, "queued");
+        let persistent = 0,
+          transient = 0;
         a.runtime.getSessionName = () => {
+          persistent++;
           throw Error("stale synchronous getter");
         };
-        await sleep(31_100);
+        b.runtime.getSessionName = () => {
+          if (++transient === 1) throw Error("temporary failure");
+          return "recovered-receiver";
+        };
+        await until(
+          () =>
+            persistent >= 2 &&
+            registrations().some(
+              (p) => p.instanceId === b.peer.instanceId && p.name === "recovered-receiver",
+            ),
+          "one heartbeat retry",
+          36_000,
+        );
+        assert.equal(transient, 2);
+        assert.equal(persistent, 2);
+        assert.equal(info(b).registrationError, null);
+        assert.equal(a.notices.filter(([text]) => text.includes("inbox retained")).length, 1);
         assert.equal((await wire(undefined, b, null)).status, "ready");
         assert.equal(
           (

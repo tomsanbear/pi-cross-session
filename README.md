@@ -6,7 +6,7 @@ This is [tomsanbear's fork](https://github.com/tomsanbear/pi-cross-session) of [
 
 ## Install or update
 
-Requires Node **22.19+**. CI tests Pi **0.84.4 and 1.5.2** on Linux/macOS. Native Windows remains unverified.
+Requires Node **22.19+**. CI tests Pi **0.84.4 and 1.12.0** on Linux/macOS. Native Windows remains unverified.
 
 ```sh
 pi install git:github.com/tomsanbear/pi-cross-session

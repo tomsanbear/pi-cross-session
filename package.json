@@ -1,6 +1,6 @@
 {
   "name": "pi-cross-session",
-  "version": "3.0.0-fork.2",
+  "version": "3.0.0-fork.3",
   "private": true,
   "type": "module",
   "description": "Pi ↔ Pi same-machine cross-session messaging: discover live sessions and exchange plain-text peer messages over per-instance IPC (Unix socket / named pipe)",

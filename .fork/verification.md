@@ -20,6 +20,12 @@ git diff --check
 
 SDK tests use private HOME/agent directories, a deterministic local provider and network-denial preloads. No paid model calls or live user settings are needed. `CROSS_TEST_NODE` can select an explicit supported Node executable.
 
+## Discovery and heartbeat: 2026-12-29, version 3.0.0-fork.3
+
+- Local macOS, Node 24.15.0: Pi 0.84.4 passed 91 tests with the existing 1.x-only skip; Pi 1.12.0 passed all 92 tests in a temporary Git checkout with the CI dependency override. Both passed typechecking and both offline CLI smokes. The new GitHub matrix is not a claim of hosted results.
+- The discovery regression initially counted the asynchronous startup scan along with the autocomplete scans. It now observes both components' startup reads before counting a burst. It checks one registry scan across cancelled and fresh suggestions, expiry, fresh explicit listings and one Git launch per shared cwd per listing. The TUI provider uses a stub fallback, not terminal keystrokes. The heartbeat fixture uses real timers and IPC, inducing transient and persistent getter failures.
+- The new slow-start test first timed out on 0.84.4: its `sendCustomMessage` bypasses `before_agent_start`. It now holds the first model context on that SDK, and the custom-message startup hook on 1.12.0. Both paths passed focused reruns across the real five-second timeout, with the second message queued and delivered separately. The full baseline was rerun; 1.12.0's previously passing hook path is unchanged.
+
 ## Full waiting-inbox delivery: 2026-11-14, version 3.0.0-fork.2
 
 - Before the fix, `./test/run-clean.sh node --test --test-name-pattern='normal-release' test/stop.test.mjs` failed on Pi 0.84.4: the first post-settlement response contained only the first of three queued messages. The regression now requires all three messages from two senders, in FIFO order, in the first batch provider request.

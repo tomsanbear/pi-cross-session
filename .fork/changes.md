@@ -2,6 +2,12 @@
 
 Comparison baseline and maintenance rules: [FORK.md](../FORK.md). This is a cumulative record, including nonfunctional changes. Current installation and tool usage belong in [README.md](../README.md).
 
+## Selective upstream integration: version 3.0.0-fork.3
+
+Adapted [upstream 124a0d61](https://github.com/gcoder1991/pi-cross-session/commit/124a0d61) from the comparison through 2.5.2. The original comparison baseline stays fixed. Each listing shares one Git promise per exact cwd, including self. Only TUI suggestions share a two-second discovery promise. A cancelled request cannot abort the next keystroke's lookup; session shutdown invalidates the shared work. Sends and explicit listings still probe live.
+
+A failed heartbeat retries once after one second with the current context, scoped to that incarnation. Unlike upstream, another failure reports the existing warning and retains the inbox. No auto-resume, authorization, cancellation latch, goal index, expiry or message dropping was imported. The existing scheduling reservation already covers slow peer startup; test it past the five-second deadline. Keep 0.84.4 support and move the CI 1.x lane to 1.12.0. Updated version metadata, README, changelog and the scoped tests in [files.md](files.md).
+
 ## Full waiting-inbox delivery: version 3.0.0-fork.2
 
 - Replaced one-message-per-run draining with an idle-time FIFO snapshot. `extensions/cross-session.ts` appends each message separately with `triggerTurn: false`, then starts one run with the final message. Cancellation, normal completion and errors use the same path. Later arrivals wait for the next batch; no steering or interruption policy was added.

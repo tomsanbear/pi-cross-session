@@ -136,6 +136,49 @@ test("real SDK: new messages arrive after cancellation without a local prompt or
   }
 });
 
+test(
+  "real SDK: slow peer startup cannot lose or overlap the next batch",
+  { timeout: 18000 },
+  async () => {
+    const gate = hold();
+    let entered = false;
+    const a = await make("slow-sender");
+    // 0.84.4 sends custom messages straight to _runAgentPrompt. Hold the
+    // first provider context there; on current Pi hold the earlier startup hook.
+    const [major, minor] = sdkVersion.split(".").map(Number);
+    const boundary = major === 1 && minor >= 7 ? "before_agent_start" : "context";
+    const b = await make("slow-receiver", {
+      extra: (pi) =>
+        pi.on(boundary, async () => {
+          entered = true;
+          await gate.promise;
+        }),
+    });
+    try {
+      assert.equal((await send(a, b, "slow initial")).details.status, "submitted");
+      await until(() => entered);
+      await sleep(5200); // exceed the real 5s submission reservation
+      assert.equal((await send(a, b, "after deadline")).details.status, "queued");
+      assert.equal(b.calls.length, 0);
+      gate.release();
+      await until(() => b.calls.length === 2 && b.session.isIdle);
+      assert.doesNotMatch(JSON.stringify(b.calls[0].messages), /after deadline/);
+      assert.match(JSON.stringify(b.calls[1].messages), /after deadline/);
+      assert.deepEqual(
+        b.session.agent.state.messages
+          .filter((m) => m.role === "custom")
+          .map((m) => m.details.text),
+        ["slow initial", "after deadline"],
+      );
+      assert.deepEqual(b.errors, []);
+    } finally {
+      gate.release();
+      await b.close();
+      await a.close();
+    }
+  },
+);
+
 test("real SDK: preflight messages are admitted and later delivered exactly once", async () => {
   const preflight = hold();
   let entered = false,

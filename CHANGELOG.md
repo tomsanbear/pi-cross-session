@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-fork.3
+
+`list_pi` now runs Git once per working directory in each listing. Typing `@` reuses peer suggestions for up to two seconds. Sending still checks the live recipient. A failed heartbeat retries once after one second; persistent failures warn without closing the inbox. No wire protocol or queue changes.
+
 ## 3.0.0-fork.2
 
 Deliver the whole waiting inbox before starting one new response, rather than starting a separate response for each message. This applies after normal completion, cancellation and errors. Messages retain their arrival order, individual sender identities and receipts. Messages arriving during the new response wait for the next batch; active work is not interrupted.

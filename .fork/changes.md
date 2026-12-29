@@ -2,6 +2,14 @@
 
 Comparison baseline and maintenance rules: [FORK.md](../FORK.md). This is a cumulative record, including nonfunctional changes. Current installation and tool usage belong in [README.md](../README.md).
 
+## Full waiting-inbox delivery: version 3.0.0-fork.2
+
+- Replaced one-message-per-run draining with an idle-time FIFO snapshot. `extensions/cross-session.ts` appends each message separately with `triggerTurn: false`, then starts one run with the final message. Cancellation, normal completion and errors use the same path. Later arrivals wait for the next batch; no steering or interruption policy was added.
+- Track every submitted batch identity for deduplication, receipt-cache protection and lifecycle diagnostics. RPC info retains the scalar `submitted` compatibility field (first current key or null) and adds `submittedMessages` for the full batch. Wire messages, sender qualification, per-message receipts and the 50-message pending bound are unchanged.
+- Synchronous handoff failures remain per-message `injection_failed` receipts, without replay; other batch messages are still attempted. If the last, turn-triggering submission fails, earlier messages may be stored without a response. Asynchronous SDK failures remain unconfirmed submissions, not claims of model processing.
+- Updated `test/live-inbox.test.mjs`, `test/stop.test.mjs` and `test/review-sdk.test.mjs` for full-batch delivery, multiple senders, the 50-message bound, separate receipts, synchronous failures and late arrivals. Real SDK provider-request assertions require all queued texts before the first batch response.
+- Updated README and changelog; bumped package/lock metadata to `3.0.0-fork.2` without dependency changes. Verification is recorded in [verification.md](verification.md).
+
 ## Current policy: live inbox, version 3 (2026-11-12)
 
 Implemented in `2fafc92`. The operator explicitly chose **remove all collaboration restrictions**, retaining sender qualification, IPC authentication and basic resource limits. This supersedes the goal/guard/pause/quota policies in the historical sections below.

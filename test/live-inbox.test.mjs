@@ -15,7 +15,7 @@ async function fixtures(fn) {
   }
 }
 
-for (const outcome of ["aborted", "error", "length", "toolUse", "unknown"]) {
+for (const outcome of ["stop", "aborted", "error", "length", "toolUse", "unknown"]) {
   test(`queued messages survive ${outcome} and drain in order without a user turn`, async () =>
     fixtures(async (a, b) => {
       await b.busy();
@@ -25,15 +25,79 @@ for (const outcome of ["aborted", "error", "length", "toolUse", "unknown"]) {
       if (outcome !== "unknown")
         await b.emit("message_end", { message: { role: "assistant", stopReason: outcome } });
       await b.settled(false);
-      await until(() => b.calls.length === 1);
-      assert.equal(b.calls[0].message.details.text, "first");
-      await b.busy("extension");
-      await b.settled(false);
       await until(() => b.calls.length === 2);
+      assert.equal(b.calls[0].message.details.text, "first");
+      assert.deepEqual(
+        b.calls.map((call) => call.opts.triggerTurn),
+        [false, true],
+      );
       assert.equal(b.calls[1].message.details.text, "second");
       assert.ok(info(b).states.every((row) => row.state === "submitted"));
       assert.match(b.calls[0].message.content, /another agent session, not the user/);
       assert.equal(b.calls[0].opts.deliverAs, "followUp");
+    }));
+}
+
+test("a full 50-message inbox drains as one FIFO batch with individual receipts", async () => {
+  const a = await component("full-a"),
+    c = await component("full-c"),
+    b = await component("full-b", { rpc: true });
+  try {
+    await b.busy();
+    const messages = Array.from({ length: 50 }, (_, i) => message(`batch ${i}`));
+    for (const [i, frame] of messages.entries())
+      assert.equal((await wire(i % 2 ? c : a, b, frame)).status, "queued");
+    assert.equal(b.calls.length, 0);
+    await b.settled(false);
+    await until(() => b.calls.length === 50);
+    assert.deepEqual(
+      b.calls.map((call) => call.message.details.messageId),
+      messages.map((m) => m.messageId),
+    );
+    assert.deepEqual(
+      b.calls.map((call) => call.opts.triggerTurn),
+      [...Array(49).fill(false), true],
+    );
+    assert.equal(info(b).submittedMessages.length, 50);
+    assert.ok(info(b).states.every((row) => row.state === "submitted"));
+    for (const [i, frame] of messages.entries()) {
+      const sender = i % 2 ? c : a;
+      const receipt = await sender.tool("get_pi_message_status", {
+        target: b.peer.instanceId,
+        messageId: frame.messageId,
+      });
+      assert.equal(receipt.details.status, "submitted");
+      assert.equal((await wire(sender, b, frame)).status, "duplicate");
+    }
+  } finally {
+    await b.close();
+    await c.close();
+    await a.close();
+  }
+});
+
+for (const failedIndex of [0, 1, 2]) {
+  test(`batch synchronous failure at position ${failedIndex} keeps per-message receipts without replay`, async () =>
+    fixtures(async (a, b) => {
+      await b.busy();
+      for (let i = 0; i < 3; i++)
+        assert.equal((await wire(a, b, message(`failure batch ${i}`))).status, "queued");
+      const sendMessage = b.runtime.sendMessage;
+      let attempts = 0;
+      b.runtime.sendMessage = (message, options) => {
+        if (attempts++ === failedIndex) throw new Error("fixture synchronous failure");
+        sendMessage(message, options);
+      };
+      await b.settled(false);
+      await until(() => attempts === 3);
+      assert.deepEqual(
+        info(b).states.map((row) => row.state),
+        Array.from({ length: 3 }, (_, i) => (i === failedIndex ? "injection_failed" : "submitted")),
+      );
+      assert.equal(info(b).submittedMessages.length, 2);
+      await b.busy("extension");
+      await b.settled(false);
+      assert.equal(attempts, 3);
     }));
 }
 

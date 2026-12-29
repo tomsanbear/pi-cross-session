@@ -43,8 +43,8 @@ There are **no goals to bind, tool gates, lifetime message quotas or resume comm
 
 - Idle sessions can process a peer message immediately. Busy or starting sessions queue it in this extension's bounded inbox.
 - Queued messages retain order and do not expire. Cancellation, terminal errors, retry-backoff cancellation and unknown terminal outcomes do not discard them.
-- Messages drain automatically after settlement, regardless of the previous turn's outcome. No local user prompt or `/cross-session-resume` is required.
-- SDK delivery uses `followUp`, not mid-tool steering. A local submission reservation prevents multiple simultaneous handoffs; a five-second diagnostic handles unconfirmed asynchronous submission without replaying the message or closing reception.
+- After settlement, the entire waiting inbox is delivered in FIFO order before one new response starts, regardless of the previous turn's outcome. Each message keeps its sender identity and receipt. Messages arriving during that response wait for the next batch. No local user prompt or `/cross-session-resume` is required.
+- SDK delivery uses `followUp`, not mid-tool steering. The batch appends separate custom messages while idle and triggers a run only with the last message. A local reservation prevents overlapping batch submissions; a five-second diagnostic handles unconfirmed asynchronous submission without replaying messages or closing reception.
 - If 50 messages are already pending, additional messages receive `queue_full`; admitted messages are not evicted to make space. Short-term rate limits and duplicate suppression still apply.
 - Registration refresh errors are reported but do not shut down the inbox. Failed initial startup still cleans up partial resources.
 
@@ -65,7 +65,7 @@ It also warns against permission laundering and changing permission settings, `A
 - **`queued`**: retained in the extension's volatile pending queue; not yet submitted to the SDK.
 - **`submitted`**: the synchronous `sendMessage` call returned. Not proof of model execution, a response or task completion.
 - **`accepted`**: an enabled trusted in-process RPC listener synchronously claimed the message. Not a durable-storage acknowledgement.
-- **`injection_failed`**: the SDK handoff threw synchronously. The failure is retained in diagnostics; the plugin does not blindly replay that message. Other pending mail can continue.
+- **`injection_failed`**: the SDK handoff threw synchronously. The failure is retained in diagnostics; the plugin does not blindly replay that message. Other messages in the batch are still attempted. If the final, turn-triggering handoff fails, earlier messages may be stored without starting a response; they are not replayed.
 - **`unknown`**: no retained sender-qualified receipt. Not proof of non-delivery.
 
 After a timeout or lost receipt, use `get_pi_message_status` with the **exact `target.instanceId` and `messageId`** from the send result/error. Do not automatically resend uncertain messages. Queries do not trigger a model turn. Recent diagnostics are bounded; queued/current identities remain protected from eviction. Restarting either runtime prevents recovery of its old in-memory receipts.

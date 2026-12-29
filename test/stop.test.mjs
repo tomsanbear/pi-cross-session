@@ -8,6 +8,7 @@ for (const scenario of ["normal-release", "abort-release"]) {
     { timeout: 15000 },
     async () => {
       const a = await make(`sender-${scenario}`),
+        c = await make(`other-sender-${scenario}`),
         b = await make(`receiver-${scenario}`);
       const gate = hold();
       b.setGate(gate);
@@ -17,6 +18,8 @@ for (const scenario of ["normal-release", "abort-release"]) {
         await until(() => b.calls.length === 1);
         const text = `PEER_${scenario}`;
         assert.equal((await send(a, b, text)).details.status, "queued");
+        assert.equal((await send(c, b, "failing test")).details.status, "queued");
+        assert.equal((await send(a, b, "field is userId")).details.status, "queued");
         await sleep(40);
         assert.equal(b.calls.length, 1);
         assert.equal(hasPeer(b, text), false);
@@ -31,6 +34,20 @@ for (const scenario of ["normal-release", "abort-release"]) {
         await until(() => b.calls.length === 2 && b.session.isIdle);
         assert.equal(b.calls[0].aborted, scenario === "abort-release");
         assert.equal(b.calls[1].completed, true);
+        const batch = b.session.agent.state.messages.filter((m) => m.role === "custom");
+        assert.deepEqual(
+          batch.map((m) => m.details.text),
+          [text, "failing test", "field is userId"],
+        );
+        assert.deepEqual(
+          batch.map((m) => m.details.from.instanceId),
+          [a.peer.instanceId, c.peer.instanceId, a.peer.instanceId],
+        );
+        const request = JSON.stringify(b.calls[1].messages);
+        for (const queuedText of [text, "failing test", "field is userId"])
+          assert.ok(request.includes(queuedText));
+        assert.ok(request.indexOf(text) < request.indexOf("failing test"));
+        assert.ok(request.indexOf("failing test") < request.indexOf("field is userId"));
         assert.equal(
           b.session.agent.state.messages.filter(
             (m) => m.role === "custom" && m.details?.text === text,
@@ -44,11 +61,57 @@ for (const scenario of ["normal-release", "abort-release"]) {
         gate.release();
         await prompt;
         await b.close();
+        await c.close();
         await a.close();
       }
     },
   );
 }
+
+test(
+  "real SDK: mail arriving during the batch response waits for the following run",
+  { timeout: 15000 },
+  async () => {
+    const a = await make("snapshot-a"),
+      b = await make("snapshot-b");
+    const original = hold(),
+      batch = hold();
+    b.setGate(original);
+    let prompt, abort;
+    try {
+      prompt = command(b, "original work");
+      await until(() => b.calls.length === 1);
+      await send(a, b, "snapshot first");
+      await send(a, b, "snapshot second");
+      b.setGate(batch);
+      // abort() waits for idle too: do not await it while the next run is held.
+      abort = b.session.abort();
+      original.release();
+      await until(() => b.calls.length === 2);
+      assert.equal((await send(a, b, "later arrival")).details.status, "queued");
+      await sleep(150);
+      assert.equal(b.calls.length, 2);
+      assert.equal(hasPeer(b, "later arrival"), false);
+      const request = JSON.stringify(b.calls[1].messages);
+      assert.ok(request.includes("snapshot first"));
+      assert.ok(request.includes("snapshot second"));
+      assert.ok(!request.includes("later arrival"));
+      batch.release();
+      await until(() => b.calls.length === 3 && b.session.isIdle);
+      await abort;
+      await prompt;
+      assert.ok(JSON.stringify(b.calls[2].messages).includes("later arrival"));
+      assert.deepEqual(b.errors, []);
+    } finally {
+      original.release();
+      batch.release();
+      await abort;
+      await prompt;
+      await b.close();
+      await a.close();
+    }
+  },
+);
 
 test("real SDK: new messages arrive after cancellation without a local prompt or resume command", async () => {
   const a = await make("fresh-after-cancel-a"),

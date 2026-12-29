@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0-fork.2
+
+Deliver the whole waiting inbox before starting one new response, rather than starting a separate response for each message. This applies after normal completion, cancellation and errors. Messages retain their arrival order, individual sender identities and receipts. Messages arriving during the new response wait for the next batch; active work is not interrupted.
+
+Reload or restart the receiving session to enable batching. Drain existing mail first: reload still discards the memory-only inbox. The wire protocol is unchanged.
+
 ## 3.0.0-fork.1
 
 **Open sessions stay reachable.** Cancelling a turn or encountering an error no longer closes the inbox, drops queued correspondence or requires a local user prompt to reopen it. Admitted messages have no queue expiry and drain in order once the session settles.

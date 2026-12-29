@@ -457,8 +457,8 @@ export default function (pi: ExtensionAPI) {
   let runPending = false; // Scheduling only: older SDKs report idle during before_agent_start.
   let incarnationAbort = new AbortController();
   let drainTimer: NodeJS.Timeout | undefined, submissionTimer: NodeJS.Timeout | undefined;
-  let submittedKey: string | undefined,
-    submissionDeadline = 0;
+  let submittedKeys = new Set<string>();
+  let submissionDeadline = 0;
   let registrationError: string | undefined, sdkStateError: string | undefined;
   let rpcUnsubscribers: (() => void)[] = [];
   const rpcRequests = new Set<string>(),
@@ -498,7 +498,7 @@ export default function (pi: ExtensionAPI) {
     if (diagnostic) row.diagnostic = cleanLine(diagnostic, 400);
   }
   function clearSubmission() {
-    submittedKey = undefined;
+    submittedKeys = new Set();
     submissionDeadline = 0;
     clearTimeout(submissionTimer);
     submissionTimer = undefined;
@@ -514,7 +514,7 @@ export default function (pi: ExtensionAPI) {
     }
   }
   function canSubmit() {
-    return !shuttingDown && !runPending && !!current && sdkIdle() && submittedKey === undefined;
+    return !shuttingDown && !runPending && !!current && sdkIdle() && submittedKeys.size === 0;
   }
   function scheduleDrain(delay = 0) {
     if (shuttingDown || !pending.length || drainTimer) return;
@@ -523,61 +523,76 @@ export default function (pi: ExtensionAPI) {
       if (shuttingDown || !currentCtx) return;
       // A sendMessage API call can fail asynchronously without a lifecycle event.
       // Release only the local reservation when the SDK is idle; never replay it.
-      if (submittedKey && performance.now() >= submissionDeadline && sdkIdle()) clearSubmission();
+      if (submittedKeys.size && performance.now() >= submissionDeadline && sdkIdle())
+        clearSubmission();
       if (canSubmit()) {
-        const entry = pending.shift();
-        if (entry) {
-          try {
-            submit(entry.details, entry.key);
-          } catch {
-            /* Synchronous failure is retained in its receipt; next message remains queued. */
-          }
+        try {
+          submit(pending);
+        } catch {
+          /* Synchronous failures are retained per receipt; never replay uncertain work. */
         }
       }
       scheduleDrain(DRAIN_POLL_MS);
     }, delay);
     drainTimer.unref();
   }
-  function submit(details: IncomingDetails, key: string) {
+  function submit(queue: Pending[]) {
     if (!canSubmit()) throw new DeliveryError("busy", "Receiver became busy before submission");
-    submittedKey = key;
+    const entries = queue.splice(0);
+    if (!entries.length) return;
+    const keys = new Set(entries.map((entry) => entry.key));
+    submittedKeys = keys;
     submissionDeadline = performance.now() + SEND_TIMEOUT_MS;
-    try {
-      pi.sendMessage(
-        {
-          customType: "cross-session",
-          content: `Message from another Pi session "${cleanName(details.from.name)}" (${details.from.id}, runtime ${details.from.ref}):\n${details.text}\n\n${PEER_QUALIFICATION}`,
-          display: true,
-          details,
-        },
-        { triggerTurn: true, deliverAs: "followUp" },
-      );
-      status(
-        key,
-        "submitted",
-        "Synchronous extension API submission only; history/model/reply unconfirmed",
-      );
-      const incarnation = current?.instanceId;
-      clearTimeout(submissionTimer);
-      submissionTimer = setTimeout(() => {
-        if (current?.instanceId !== incarnation || submittedKey !== key) return;
+    let failed = false;
+    let failure: unknown;
+    // Append the snapshot in FIFO order while idle, then start exactly one run with
+    // its final message. Starting with the first message would queue the rest for
+    // later responses. Keep separate custom messages and sender-qualified receipts.
+    for (const [index, { details, key }] of entries.entries()) {
+      try {
+        pi.sendMessage(
+          {
+            customType: "cross-session",
+            content: `Message from another Pi session "${cleanName(details.from.name)}" (${details.from.id}, runtime ${details.from.ref}):\n${details.text}\n\n${PEER_QUALIFICATION}`,
+            display: true,
+            details,
+          },
+          { triggerTurn: index === entries.length - 1, deliverAs: "followUp" },
+        );
         status(
           key,
           "submitted",
-          "Submission is not processing success; inspect SDK diagnostics if no reply arrives",
+          "Synchronous extension API submission only; history/model/reply unconfirmed",
         );
+      } catch (error) {
+        status(key, "injection_failed", String(error));
+        keys.delete(key);
+        failed = true;
+        failure = error;
+      }
+    }
+    if (keys.size) {
+      const incarnation = current?.instanceId;
+      clearTimeout(submissionTimer);
+      submissionTimer = setTimeout(() => {
+        if (current?.instanceId !== incarnation || submittedKeys !== keys) return;
+        for (const key of keys)
+          status(
+            key,
+            "submitted",
+            "Submission is not processing success; inspect SDK diagnostics if no reply arrives",
+          );
         if (sdkIdle()) {
           clearSubmission();
           scheduleDrain();
         }
       }, SEND_TIMEOUT_MS);
       submissionTimer.unref();
-    } catch (error) {
-      status(key, "injection_failed", String(error));
+    } else {
       clearSubmission();
       scheduleDrain();
-      throw error;
     }
+    if (failed) throw failure;
   }
   function beforeExit() {
     void cleanup();
@@ -618,7 +633,8 @@ export default function (pi: ExtensionAPI) {
     return {
       inbound: inboundMode(),
       pending: pending.length,
-      submitted: submittedKey ?? null,
+      submitted: submittedKeys.values().next().value ?? null,
+      submittedMessages: [...submittedKeys],
       rpcInFlight: rpcActive.size,
       recentRpcRequests: rpcRequests.size,
       registrationError: registrationError ?? null,
@@ -803,7 +819,7 @@ export default function (pi: ExtensionAPI) {
       messageKey = `${sender.instanceId}:${frame.messageId}`;
     if (
       seenMessageIds.has(messageKey) ||
-      messageKey === submittedKey ||
+      submittedKeys.has(messageKey) ||
       pending.some((entry) => entry.key === messageKey)
     )
       return { admitted: false, reason: "duplicate" };
@@ -1014,7 +1030,7 @@ export default function (pi: ExtensionAPI) {
       });
       for (const [oldKey, row] of statuses) {
         if (statuses.size <= MAX_RECENT) break;
-        if (row.state !== "queued" && oldKey !== submittedKey) statuses.delete(oldKey);
+        if (row.state !== "queued" && !submittedKeys.has(oldKey)) statuses.delete(oldKey);
       }
       let handled = false,
         receiving = true;
@@ -1061,7 +1077,7 @@ export default function (pi: ExtensionAPI) {
         return reject(value.requestId, "not_ready", "Session ended during admission");
       } else if (!pending.length && canSubmit()) {
         try {
-          submit(details, key);
+          submit([{ details, key }]);
           receipt = "submitted";
         } catch (error) {
           return reject(value.requestId, "injection_failed", String(error));
@@ -1535,16 +1551,16 @@ export default function (pi: ExtensionAPI) {
     await refreshRegistration(ctx);
   });
   pi.on("message_end", (event, ctx) => {
-    if (!belongsToCurrent(ctx) || !submittedKey) return;
+    if (!belongsToCurrent(ctx) || !submittedKeys.size) return;
     const message = event.message;
-    if (
-      message.role === "custom" &&
-      message.customType === "cross-session" &&
-      incomingMessageKey(message.details) === submittedKey
-    )
-      status(submittedKey, "submitted", "SDK message_end observed; not business completion");
+    if (message.role === "custom" && message.customType === "cross-session") {
+      const key = incomingMessageKey(message.details);
+      if (key && submittedKeys.has(key))
+        status(key, "submitted", "SDK message_end observed; not business completion");
+    }
     if (message.role === "assistant" && message.stopReason === "error")
-      status(submittedKey, "submitted", "SDK assistant error observed; inbox remains open");
+      for (const key of submittedKeys)
+        status(key, "submitted", "SDK assistant error observed; inbox remains open");
   });
   pi.on("agent_settled", async (_event, ctx) => {
     if (!belongsToCurrent(ctx)) return;

@@ -24,7 +24,7 @@ for (const outcome of ["terminal-error", "retry-abort", "retry-success"]) {
           await b.session.abort();
         }
         await prompt;
-        const expected = outcome === "retry-success" ? 4 : 3;
+        const expected = outcome === "retry-success" ? 3 : 2;
         await until(() => b.calls.length === expected && b.session.isIdle);
         assert.ok(hasPeer(b, "queued finding A"));
         assert.ok(hasPeer(b, "queued finding B"));
@@ -32,6 +32,9 @@ for (const outcome of ["terminal-error", "retry-abort", "retry-success"]) {
           .filter((m) => m.role === "custom")
           .map((m) => m.details?.text);
         assert.deepEqual(peerTexts, ["queued finding A", "queued finding B"]);
+        const request = JSON.stringify(b.calls.at(-1).messages);
+        assert.ok(request.includes("queued finding A"));
+        assert.ok(request.includes("queued finding B"));
         assert.equal(b.calls.filter((call) => call.response?.stopReason === "error").length, 1);
         assert.equal(
           b.calls.filter((call) => call.response?.stopReason === "stop").length,
